@@ -1,4 +1,6 @@
 # Multi-Agent Chat System
+
+[![CI](https://github.com/Quantumcluse/multi-agent-chat-system-KRR/actions/workflows/ci.yml/badge.svg)](https://github.com/Quantumcluse/multi-agent-chat-system-KRR/actions/workflows/ci.yml)
 ## Knowledge Representation & Reasoning Assignment
 
 A sophisticated multi-agent system demonstrating agent coordination, structured memory with vector similarity search, and autonomous reasoning for natural language query processing.
