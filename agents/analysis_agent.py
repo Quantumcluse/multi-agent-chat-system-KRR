@@ -2,7 +2,8 @@
 Analysis Agent - Performs reasoning and analysis on data
 """
 from core.message import Message
-from core.config import MSG_TYPE_RESPONSE, MSG_TYPE_ANALYZE
+from core.config import MSG_TYPE_RESPONSE
+from memory.topics import keywords
 
 class AnalysisAgent:
     """
@@ -43,7 +44,7 @@ class AnalysisAgent:
         analysis_type = message.payload.get("analysis_type", "general")
         
         # Perform analysis
-        analysis_result = self._analyze(data, analysis_type, task)
+        analysis_result = self._analyze(data, analysis_type, message.payload.get("query", task))
         
         # Log response
         if self.logger:
@@ -284,17 +285,28 @@ class AnalysisAgent:
             "confidence": 0.80
         }
     
-    def _generate_recommendation(self, data, task):
-        """Generate recommendation based on comparison"""
+    def _generate_recommendation(self, data, query):
+        """Recommend the option whose description shares most words with the question"""
         if not data:
             return "Insufficient data for recommendation"
-        
-        # Find highest confidence item
-        best_item = max(data, key=lambda x: x.get("confidence", 0))
-        topic = best_item.get("topic", "")
-        
-        return f"Based on the analysis, {topic} appears most suitable due to its strong foundation and proven effectiveness in the domain."
-    
+
+        # The question's criteria are its words other than the options' own names
+        ignored = {"compare", "comparison", "recommend", "better", "best", "versus", "vs"}
+        for item in data:
+            ignored.update(keywords(item.get("topic", "")))
+        criteria = [w for w in dict.fromkeys(keywords(query)) if w not in ignored]
+
+        def matches(item):
+            words = set(keywords(f"{item.get('summary', '')} {item.get('details', '')}"))
+            return [w for w in criteria if w in words]
+
+        ranked = sorted(data, key=lambda item: len(matches(item)), reverse=True)
+        best = matches(ranked[0])
+        if not best or (len(ranked) > 1 and len(matches(ranked[1])) == len(best)):
+            return "The descriptions do not clearly favour one option for this question."
+
+        return f"{ranked[0].get('topic', '')}, because its description matches the question on: {', '.join(best)}."
+
     def _conclude_tradeoffs(self, tradeoffs):
         """Generate conclusion from trade-offs"""
         return f"Analysis of {len(tradeoffs)} approaches reveals that each has specific strengths and limitations. Selection should be based on specific use case requirements and available resources."

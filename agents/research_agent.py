@@ -3,7 +3,8 @@ Research Agent - Simulates information retrieval
 """
 from core.message import Message
 from core.config import MSG_TYPE_RESPONSE, MSG_TYPE_RESEARCH
-from memory.knowledge_base import search_knowledge, KNOWLEDGE_DB
+from memory.knowledge_base import KNOWLEDGE_DB
+from memory.topics import find_topics
 
 class ResearchAgent:
     """
@@ -74,29 +75,12 @@ class ResearchAgent:
             query (str): Research query
             
         Returns:
-            list: List of research results
+            list: One result per known topic, empty if the query names none
         """
         results = []
-        query_lower = query.lower()
-        
-        # Search for direct and partial matches
-        matched_topics = []
-        
-        for topic in KNOWLEDGE_DB.keys():
-            if topic in query_lower or any(word in topic for word in query_lower.split()):
-                matched_topics.append(topic)
-        
-        # If no matches, search more broadly
-        if not matched_topics:
-            # Try finding any keyword match
-            query_words = set(query_lower.split())
-            for topic in KNOWLEDGE_DB.keys():
-                topic_words = set(topic.split())
-                if query_words.intersection(topic_words):
-                    matched_topics.append(topic)
-        
-        # Get knowledge for matched topics
-        for topic in matched_topics:
+        # The coordinator sends exact topic names; other callers may send free text
+        topics = [query] if query in KNOWLEDGE_DB else find_topics(query)
+        for topic in topics:
             knowledge = KNOWLEDGE_DB[topic]
             results.append({
                 "topic": topic,
@@ -105,20 +89,9 @@ class ResearchAgent:
                 "source": knowledge["source"],
                 "confidence": knowledge["confidence"]
             })
-        
-        # If still no results, return general info
-        if not results and "machine learning" in KNOWLEDGE_DB:
-            knowledge = KNOWLEDGE_DB["machine learning"]
-            results.append({
-                "topic": "machine learning (general)",
-                "summary": "General machine learning information as fallback.",
-                "details": knowledge["summary"],
-                "source": knowledge["source"],
-                "confidence": 0.6
-            })
-        
+
         return results
-    
+
     def get_capabilities(self):
         """
         Return agent capabilities

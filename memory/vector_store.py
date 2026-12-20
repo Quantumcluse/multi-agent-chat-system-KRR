@@ -1,9 +1,11 @@
 """
 Vector store for semantic similarity search
 """
+import zlib
 import numpy as np
 import faiss
 from core.config import VECTOR_DIMENSION
+from memory.topics import keywords
 
 class VectorStore:
     """
@@ -32,18 +34,12 @@ class VectorStore:
         Returns:
             np.array: Vector representation
         """
-        # Simple word-based hashing approach
-        words = text.lower().split()
+        # Simple word-based hashing approach. crc32 gives the same position in every
+        # run, unlike hash(), which Python randomizes for strings.
         vector = np.zeros(self.dimension, dtype=np.float32)
-        
-        # Hash each word to a position and increment
-        for word in words:
-            # Remove punctuation
-            word = ''.join(c for c in word if c.isalnum())
-            if word:
-                position = hash(word) % self.dimension
-                vector[position] += 1.0
-        
+        for word in keywords(text):
+            vector[zlib.crc32(word.encode("utf-8")) % self.dimension] += 1.0
+
         # Normalize to unit length
         magnitude = np.linalg.norm(vector)
         if magnitude > 0:
@@ -93,10 +89,10 @@ class VectorStore:
         # Lower distance = higher similarity
         results = []
         for dist, idx in zip(distances[0], indices[0]):
-            if idx < len(self.vector_to_id):
+            if 0 <= idx < len(self.vector_to_id):
                 memory_id = self.vector_to_id[idx]
                 # Convert L2 distance to similarity score
-                similarity = 1.0 / (1.0 + dist)
+                similarity = float(1.0 / (1.0 + dist))
                 results.append((memory_id, similarity))
         
         return results

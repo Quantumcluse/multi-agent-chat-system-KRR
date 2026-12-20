@@ -3,13 +3,39 @@ Coordinator Agent - Central controller and orchestrator
 """
 from core.message import Message
 from core.config import (
-    MSG_TYPE_TASK, MSG_TYPE_RESPONSE, MSG_TYPE_RESEARCH, 
-    MSG_TYPE_ANALYZE, MSG_TYPE_RETRIEVE, MSG_TYPE_STORE,
+    MSG_TYPE_RESEARCH, MSG_TYPE_ANALYZE, MSG_TYPE_RETRIEVE,
     COMPLEXITY_SIMPLE, COMPLEXITY_MEDIUM, COMPLEXITY_COMPLEX
 )
 from agents.research_agent import ResearchAgent
 from agents.analysis_agent import AnalysisAgent
 from agents.memory_agent import MemoryAgent
+from memory.knowledge_base import KNOWLEDGE_DB
+from memory.topics import find_topics, has_phrase
+
+MAX_TOPICS = 4  # Topics researched for one question
+
+MEMORY_PHRASES = [
+    "earlier", "previously", "last time", "we discuss", "we discussed", "we talk about",
+    "we talked", "you said", "you mentioned", "our previous", "our conversation"
+]
+COMPLEX_PHRASES = [
+    "compare", "comparison", "analyze", "evaluate", "research and", "find and",
+    "identify and", "synthesize", "trade-off", "trade-offs", "tradeoff", "tradeoffs",
+    "advantages and disadvantages", "pros and cons"
+]
+MEDIUM_PHRASES = [
+    "explain", "describe", "how", "why", "relationship",
+    "difference", "differences", "similarity", "methodology"
+]
+ANALYSIS_PHRASES = {
+    "comparison": ["compare", "comparison", "versus", "vs", "difference", "differences"],
+    "trade_offs": [
+        "trade-off", "trade-offs", "tradeoff", "tradeoffs", "pros and cons",
+        "advantages and disadvantages"
+    ],
+    "methodology": ["methodology", "methodologies", "method", "methods"],
+    "challenges": ["challenge", "challenges"],
+}
 
 class Coordinator:
     """
@@ -107,44 +133,23 @@ class Coordinator:
         Returns:
             str: Complexity level
         """
-        query_lower = query.lower()
-        
-        # Keywords indicating complexity
-        complex_keywords = [
-            "compare", "analyze", "evaluate", "research and",
-            "find and", "identify and", "synthesize", "trade-offs",
-            "trade-off", "advantages and disadvantages", "pros and cons"
-        ]
-        
-        medium_keywords = [
-            "explain", "describe", "how", "why", "relationship",
-            "difference", "similarity", "methodology"
-        ]
-        
-        memory_keywords = [
-            "earlier", "previous", "before", "discussed", 
-            "we talked", "mentioned", "said"
-        ]
-        
-        # Check for memory queries
-        if any(keyword in query_lower for keyword in memory_keywords):
+        # Questions about the conversation itself are answered from memory
+        if has_phrase(query, MEMORY_PHRASES):
             return COMPLEXITY_SIMPLE
-        
-        # Check for complex queries
-        if any(keyword in query_lower for keyword in complex_keywords):
+
+        if has_phrase(query, COMPLEX_PHRASES):
             return COMPLEXITY_COMPLEX
-        
-        # Check for medium queries
-        if any(keyword in query_lower for keyword in medium_keywords):
+
+        if has_phrase(query, MEDIUM_PHRASES):
             return COMPLEXITY_MEDIUM
-        
+
         # Check for multiple clauses or questions
         if query.count("?") > 1 or query.count(",") > 2:
             return COMPLEXITY_COMPLEX
-        
+
         # Default to simple
         return COMPLEXITY_SIMPLE
-    
+
     def _check_memory(self, query):
         """
         Check memory for relevant information
@@ -200,135 +205,90 @@ class Coordinator:
             list: Execution plan steps
         """
         plan = []
-        query_lower = query.lower()
-        
+        research_topics = find_topics(query)[:MAX_TOPICS]
+
         # Check if this is a memory-only query
-        memory_keywords = ["earlier", "previous", "before", "discussed", "we talked"]
-        if any(keyword in query_lower for keyword in memory_keywords):
-            # Memory retrieval only
+        if has_phrase(query, MEMORY_PHRASES):
             plan.append({
                 "step": 1,
                 "agent": "MemoryAgent",
                 "action": "retrieve_conversation",
+                "topics": research_topics,
                 "reason": "Query asks about previous conversation"
             })
             return plan
-        
-        # Determine if research is needed
-        needs_research = True
-        research_topics = self._extract_research_topics(query)
-        
-        # Check if memory has sufficient information
-        if memory_results.get("count", 0) > 0:
-            memory_confidence = sum(
-                m.get("similarity_score", 0) 
-                for m in memory_results.get("results", [])
-            ) / max(memory_results.get("count", 1), 1)
-            
-            if memory_confidence > 0.8 and complexity == COMPLEXITY_SIMPLE:
-                needs_research = False
-                if self.logger:
-                    self.logger.log_decision(
-                        self.name,
-                        "Skipping research - sufficient memory",
-                        f"Memory confidence: {memory_confidence:.2f}"
-                    )
-        
+
+        # Without a known topic there is nothing to research or analyze
+        if not research_topics:
+            if self.logger:
+                self.logger.log_decision(
+                    self.name,
+                    "No known topic in query",
+                    "The knowledge base has no matching entry"
+                )
+            return plan
+
+        # A simple question about topics researched earlier needs no new research
+        if complexity == COMPLEXITY_SIMPLE and self.memory_agent.knows(research_topics):
+            names = ", ".join(research_topics)
+            if self.logger:
+                self.logger.log_decision(
+                    self.name,
+                    "Skipping research - sufficient memory",
+                    f"Already researched: {names}"
+                )
+            plan.append({
+                "step": 1,
+                "agent": "MemoryAgent",
+                "action": "recall_knowledge",
+                "topics": research_topics,
+                "reason": f"Recall earlier research about {names}"
+            })
+            return plan
+
         step_num = 1
-        
-        # Research step
-        if needs_research and research_topics:
-            for topic in research_topics:
-                plan.append({
-                    "step": step_num,
-                    "agent": "ResearchAgent",
-                    "action": "research",
-                    "topic": topic,
-                    "reason": f"Retrieve information about {topic}"
-                })
-                step_num += 1
-        
-        # Analysis step (for medium and complex queries)
-        if complexity in [COMPLEXITY_MEDIUM, COMPLEXITY_COMPLEX]:
-            analysis_type = self._determine_analysis_type(query)
-            
+        for topic in research_topics:
             plan.append({
                 "step": step_num,
-                "agent": "AnalysisAgent",
-                "action": "analyze",
-                "analysis_type": analysis_type,
-                "reason": f"Perform {analysis_type} analysis on research results",
-                "depends_on": list(range(1, step_num))
+                "agent": "ResearchAgent",
+                "action": "research",
+                "topic": topic,
+                "reason": f"Retrieve information about {topic}"
             })
             step_num += 1
-        
+        research_steps = list(range(1, step_num))
+
+        # Analysis step (for medium and complex queries)
+        if complexity in [COMPLEXITY_MEDIUM, COMPLEXITY_COMPLEX]:
+            for analysis_type in self._determine_analysis_types(query):
+                plan.append({
+                    "step": step_num,
+                    "agent": "AnalysisAgent",
+                    "action": "analyze",
+                    "analysis_type": analysis_type,
+                    "query": query,
+                    "reason": f"Perform {analysis_type} analysis on research results",
+                    "depends_on": research_steps
+                })
+                step_num += 1
+
         return plan
     
-    def _extract_research_topics(self, query):
+    def _determine_analysis_types(self, query):
         """
-        Extract research topics from query
-        
+        Determine the types of analysis needed
+
         Args:
             query (str): User query
-            
+
         Returns:
-            list: Research topics
+            list: Analysis types, at least one
         """
-        query_lower = query.lower()
-        topics = []
-        
-        # Key topics to search for
-        topic_keywords = {
-            "neural networks": ["neural network", "neural net"],
-            "transformers": ["transformer", "transformer architecture"],
-            "reinforcement learning": ["reinforcement learning", "rl", "reinforcement"],
-            "machine learning": ["machine learning", "ml"],
-            "deep learning": ["deep learning"],
-            "cnn": ["cnn", "convolutional"],
-            "rnn": ["rnn", "recurrent"],
-        }
-        
-        # Extract topics
-        for topic, keywords in topic_keywords.items():
-            if any(kw in query_lower for kw in keywords):
-                topics.append(topic)
-        
-        # If no specific topics, extract general topic
-        if not topics:
-            words = query_lower.split()
-            # Remove common words
-            stop_words = {"what", "are", "the", "is", "a", "an", "how", "why", "about"}
-            meaningful_words = [w for w in words if w not in stop_words and len(w) > 3]
-            if meaningful_words:
-                topics.append(" ".join(meaningful_words[:3]))
-        
-        return topics[:2]  # Limit to 2 topics
-    
-    def _determine_analysis_type(self, query):
-        """
-        Determine type of analysis needed
-        
-        Args:
-            query (str): User query
-            
-        Returns:
-            str: Analysis type
-        """
-        query_lower = query.lower()
-        
-        if "compare" in query_lower or "comparison" in query_lower:
-            return "comparison"
-        elif "trade-off" in query_lower or "tradeoffs" in query_lower:
-            return "trade_offs"
-        elif "methodology" in query_lower or "methods" in query_lower:
-            return "methodology"
-        elif "challenge" in query_lower or "challenges" in query_lower:
-            return "challenges"
-        elif "analyze" in query_lower or "analysis" in query_lower:
-            return "synthesis"
-        else:
-            return "general"
-    
+        types = [name for name, phrases in ANALYSIS_PHRASES.items() if has_phrase(query, phrases)]
+        if types:
+            return types
+        return ["synthesis"] if has_phrase(query, ["analyze", "analysis"]) else ["general"]
+
     def _execute_plan(self, plan):
         """
         Execute the planned steps
@@ -417,6 +377,7 @@ class Coordinator:
             msg_type=MSG_TYPE_ANALYZE,
             payload={
                 "task": step["reason"],
+                "query": step.get("query", ""),
                 "data": research_data,
                 "analysis_type": analysis_type
             }
@@ -436,31 +397,25 @@ class Coordinator:
     
     def _call_memory_agent(self, step):
         """Call memory agent"""
-        action = step.get("action", "retrieve")
-        
-        if action == "retrieve_conversation":
-            message = Message(
-                sender=self.name,
-                recipient=self.memory_agent.name,
-                msg_type=MSG_TYPE_RETRIEVE,
-                payload={
-                    "operation": "retrieve",
-                    "memory_type": "conversation",
-                    "limit": 10
-                }
-            )
+        if step["action"] == "recall_knowledge":
+            request = {"operation": "recall", "topics": step["topics"]}
+        elif step["topics"]:
+            request = {
+                "operation": "search",
+                "query": " ".join(step["topics"]),
+                "memory_type": "conversation",
+                "limit": 3
+            }
         else:
-            message = Message(
-                sender=self.name,
-                recipient=self.memory_agent.name,
-                msg_type=MSG_TYPE_RETRIEVE,
-                payload={
-                    "operation": "retrieve",
-                    "memory_type": "all",
-                    "limit": 5
-                }
-            )
-        
+            request = {"operation": "retrieve", "memory_type": "conversation", "limit": 3}
+
+        message = Message(
+            sender=self.name,
+            recipient=self.memory_agent.name,
+            msg_type=MSG_TYPE_RETRIEVE,
+            payload=request
+        )
+
         try:
             response = self.memory_agent.process_message(message)
             return response.payload
@@ -488,21 +443,26 @@ class Coordinator:
         
         # Check for memory-only queries
         if len(execution_results) == 1 and execution_results[0]["agent"] == "MemoryAgent":
-            memories = execution_results[0]["result"].get("result", {}).get("memories", [])
-            if memories:
-                response_parts.append("Based on our previous conversation:\n")
-                for i, mem in enumerate(memories[:3], 1):
-                    content = mem.get("content", "")
-                    metadata = mem.get("metadata", {})
-                    topic = metadata.get("topic", "")
-                    if topic:
-                        response_parts.append(f"\n{i}. Regarding {topic}:")
-                    response_parts.append(f"   {content[:200]}")
+            result = execution_results[0]["result"].get("result", {})
+            memories = result.get("memories", result.get("results", []))
+            if not memories:
+                return "I don't have any relevant information from our previous conversations."
+
+            if execution_results[0]["action"] == "recall_knowledge":
+                response_parts.append("From what I found earlier:")
+                for i, mem in enumerate(memories, 1):
+                    response_parts.append(f"\n{i}. {mem['metadata']['topic'].title()}:")
+                    response_parts.append(f"   {mem['content']}")
             else:
-                response_parts.append("I don't have any relevant information from our previous conversations.")
-            
+                response_parts.append("Based on our previous conversation:")
+                for i, mem in enumerate(memories, 1):
+                    content = " ".join(mem["content"].split())
+                    shortened = content if len(content) <= 200 else content[:200].rstrip() + "..."
+                    response_parts.append(f"\n{i}. You asked: {mem['metadata']['query']}")
+                    response_parts.append(f"   {shortened}")
+
             return "\n".join(response_parts)
-        
+
         # Synthesize from research and analysis
         research_results = []
         analysis_results = []
@@ -568,6 +528,19 @@ class Coordinator:
                     if common:
                         response_parts.append(f"\nCommon challenges: {', '.join(common)}")
                 
+                elif analysis_type == "methodology_analysis":
+                    for entry in analysis.get("methodologies", []):
+                        methods = ", ".join(entry.get("methods_identified", []))
+                        response_parts.append(f"\n- {entry.get('topic', '')}: {methods}")
+
+                elif analysis_type == "synthesis":
+                    sources = ", ".join(analysis.get("sources_consulted", []))
+                    response_parts.append(f"\nSources consulted: {sources}")
+
+                elif "comparison" in analysis:
+                    # The comparison agent explains why it could not compare
+                    response_parts.append(f"\n{analysis['comparison']}")
+
                 else:
                     # General analysis
                     summary = analysis.get("summary", "")
@@ -575,7 +548,7 @@ class Coordinator:
                         response_parts.append(f"\n{summary}")
         
         if not response_parts:
-            response_parts.append("I don't have enough information to provide a comprehensive answer to your query.")
+            response_parts.append("I don't have information about that. Topics I know: " + ", ".join(KNOWLEDGE_DB) + ".")
         
         return "\n".join(response_parts)
     
@@ -602,7 +575,10 @@ class Coordinator:
                 results = exec_result["result"].get("results", [])
                 for result in results:
                     topic = result.get("topic", "")
-                    summary = result.get("summary", "")
+                    if self.memory_agent.knows([topic]):
+                        continue
+
+                    summary = f"{result.get('summary', '')} {result.get('details', '')}".strip()
                     source = result.get("source", "")
                     confidence = result.get("confidence", 0.8)
                     

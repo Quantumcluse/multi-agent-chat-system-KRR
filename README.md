@@ -215,7 +215,7 @@ Agent Selection:
 VectorStore (FAISS-based)
 │
 ├── Text Vectorization
-│   └── Word-based hashing → 384-dim vectors
+│   └── Word-based hashing (crc32, same in every run) → 384-dim vectors
 │
 ├── Similarity Search
 │   └── L2 distance → Similarity scores
@@ -245,19 +245,19 @@ VectorStore (FAISS-based)
 
 1. **Vector Similarity**: Convert query to vector, find nearest neighbors
 2. **Keyword Matching**: Extract query words, match against content
-3. **Score Fusion**: Combine similarity + keyword match scores
-4. **Ranking**: Sort by relevance, return top-k results
+3. **Score Fusion**: Keep the better of the two scores for each memory
+4. **Ranking**: Drop scores below 0.5, sort the rest, return the top results
 
 ### Memory Influence on Decisions
 
 ```
-High Memory Confidence (>0.8) + Simple Query
-  → Skip research, use memory directly
+Simple query + every topic in it was researched earlier
+  → Skip research, answer from memory
 
-Medium Memory Confidence (0.5-0.8)
-  → Research + merge with memory
+Relevant memories (score 0.5 or higher), but a new topic or a complex query
+  → Research, and mention the earlier discussion
 
-Low/No Memory
+No relevant memory
   → Full research + analysis pipeline
 ```
 
@@ -436,7 +436,7 @@ This executes all 5 required scenarios and saves detailed logs to `outputs/`.
 - Synthesizes comprehensive response
 
 #### 3. Memory Test
-**Query**: "What did we discuss about neural networks earlier?"
+**Query**: "What did we discuss about neural networks earlier?" (asked after the question of scenario 1, in the same conversation)
 
 **Demonstrates**:
 - Memory retrieval
@@ -478,6 +478,15 @@ This executes all 5 required scenarios and saves detailed logs to `outputs/`.
 - Generate reasoned recommendation
 - High confidence scores
 
+### Automated Tests
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+The tests check topic matching, memory search, planning and the final answers.
+
 ### Output Files
 
 All scenario outputs are saved to `outputs/`:
@@ -517,6 +526,7 @@ Assignment3/
 ├── memory/                     # Memory subsystem
 │   ├── __init__.py
 │   ├── knowledge_base.py      # Mock knowledge DB
+│   ├── topics.py              # Finds known topics in a question
 │   └── vector_store.py        # FAISS vector store
 │
 ├── outputs/                    # Test scenario outputs
@@ -528,9 +538,7 @@ Assignment3/
 │
 ├── tests/                      # Unit tests
 │   ├── __init__.py
-│   └── test_scenarios.py
-│
-├── docs/                       # Additional documentation
+│   └── test_system.py
 │
 ├── main.py                     # Interactive entry point
 ├── run_scenarios.py           # Test scenario runner
@@ -617,7 +625,7 @@ Assignment3/
 - Shows learning capability
 - Efficient resource usage
 
-**Threshold**: >0.8 similarity → skip research (simple queries)
+**Rule**: simple query about topics that were all researched earlier → skip research
 
 ### 7. Confidence Scoring Throughout
 
@@ -681,7 +689,7 @@ This project was developed with assistance from GitHub Copilot for:
 
 ### Fallback Behavior
 
-- If research finds no results → Returns general ML information
+- If the question names no known topic → Says so and lists the topics it knows
 - If agent call fails → Logs error, continues with degraded results
 - If memory is empty → Proceeds with full research pipeline
 

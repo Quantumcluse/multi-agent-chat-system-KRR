@@ -3,7 +3,8 @@ Memory Agent - Manages system memory and knowledge storage
 """
 from datetime import datetime
 from core.message import Message
-from core.config import MSG_TYPE_RESPONSE, MSG_TYPE_STORE, MSG_TYPE_RETRIEVE
+from core.config import MIN_CONFIDENCE, MSG_TYPE_RESPONSE
+from memory.topics import keywords
 from memory.vector_store import VectorStore
 
 class MemoryAgent:
@@ -58,6 +59,9 @@ class MemoryAgent:
         elif operation == "search":
             result = self._search_memory(message.payload)
             status = "searched"
+        elif operation == "recall":
+            result = self._recall_topics(message.payload.get("topics", []))
+            status = "recalled"
         else:
             result = {"error": f"Unknown operation: {operation}"}
             status = "error"
@@ -124,7 +128,7 @@ class MemoryAgent:
             self.agent_state_memory[agent_name].append(memory_record)
         
         # Add to vector store for similarity search
-        search_text = f"{metadata.get('topic', '')} {content}"
+        search_text = f"{metadata.get('topic', '')} {metadata.get('query', '')} {content}"
         self.vector_store.add(memory_id, search_text)
         
         if self.logger:
@@ -165,8 +169,8 @@ class MemoryAgent:
             for agent_memories in self.agent_state_memory.values():
                 results.extend(agent_memories)
         
-        # Sort by timestamp and limit
-        results.sort(key=lambda x: x["timestamp"], reverse=True)
+        # Newest first. IDs count up, while timestamps only have whole seconds.
+        results.sort(key=lambda x: int(x["id"].split("_")[1]), reverse=True)
         results = results[:limit]
         
         if self.logger:
@@ -194,35 +198,31 @@ class MemoryAgent:
         search_type = payload.get("search_type", "hybrid")
         limit = payload.get("limit", 5)
         
-        results = []
-        
+        memory_type = payload.get("memory_type", "all")
+        found = {}
+
         # Vector similarity search
         if search_type in ["vector", "hybrid"]:
-            similar_ids = self.vector_store.search(query, top_k=limit)
-            
-            # Retrieve full memory records
-            for memory_id, similarity in similar_ids:
-                # Find memory in stores
-                memory_record = self._find_memory_by_id(memory_id)
-                if memory_record:
-                    memory_record["similarity_score"] = similarity
-                    results.append(memory_record)
-        
-        # Keyword search
+            found.update(self.vector_store.search(query, top_k=self.vector_store.size()))
+
+        # Keyword search. A memory found both ways keeps its better score.
         if search_type in ["keyword", "hybrid"]:
-            keyword_results = self._keyword_search(query, limit)
-            
-            # Merge results (avoid duplicates)
-            existing_ids = {r["id"] for r in results}
-            for kr in keyword_results:
-                if kr["id"] not in existing_ids:
-                    kr["similarity_score"] = 0.7  # Default score for keyword match
-                    results.append(kr)
-        
+            for memory in self._keyword_search(query):
+                found[memory["id"]] = max(found.get(memory["id"], 0), memory["match_score"])
+
+        # The vector search always returns its nearest entries, however far away
+        # they are, so weak matches are dropped here.
+        results = []
+        for memory_id, score in found.items():
+            memory_record = self._find_memory_by_id(memory_id)
+            if score >= MIN_CONFIDENCE and memory_type in ("all", memory_record["type"]):
+                memory_record["similarity_score"] = score
+                results.append(memory_record)
+
         # Sort by similarity score
-        results.sort(key=lambda x: x.get("similarity_score", 0), reverse=True)
+        results.sort(key=lambda x: x["similarity_score"], reverse=True)
         results = results[:limit]
-        
+
         if self.logger:
             self.logger.log_memory_operation(
                 "SEARCH",
@@ -235,6 +235,23 @@ class MemoryAgent:
             "count": len(results)
         }
     
+    def knows(self, topics):
+        """Check if every one of these topics was researched earlier"""
+        return bool(topics) and all(topic in self.knowledge_base for topic in topics)
+
+    def _recall_topics(self, topics):
+        """
+        Get the latest knowledge about topics researched earlier
+
+        Args:
+            topics (list): Topic names
+
+        Returns:
+            dict: One memory per known topic
+        """
+        memories = [self.knowledge_base[t][-1] for t in topics if t in self.knowledge_base]
+        return {"memories": memories, "count": len(memories)}
+
     def _find_memory_by_id(self, memory_id):
         """Find memory record by ID"""
         # Search in all memory stores
@@ -254,58 +271,35 @@ class MemoryAgent:
         
         return None
     
-    def _keyword_search(self, query, limit):
+    def _keyword_search(self, query):
         """
         Perform keyword-based search
-        
+
         Args:
             query (str): Search query
-            limit (int): Maximum results
-            
+
         Returns:
-            list: Matching memories
+            list: Matching memories with the share of query words they contain
         """
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
-        
+        query_words = set(keywords(query))
+        if not query_words:
+            return []
+
+        all_memories = list(self.conversation_memory)
+        for store in (self.knowledge_base, self.agent_state_memory):
+            for memories in store.values():
+                all_memories.extend(memories)
+
         results = []
-        
-        # Search all memories
-        all_memories = []
-        all_memories.extend(self.conversation_memory)
-        for topic_memories in self.knowledge_base.values():
-            all_memories.extend(topic_memories)
-        for agent_memories in self.agent_state_memory.values():
-            all_memories.extend(agent_memories)
-        
         for memory in all_memories:
-            content = memory.get("content", "").lower()
-            metadata = memory.get("metadata", {})
-            topic = metadata.get("topic", "").lower()
-            
-            # Check for keyword matches
-            content_words = set(content.split())
-            topic_words = set(topic.split())
-            
-            match_score = 0
-            if query_lower in content or query_lower in topic:
-                match_score = 1.0
-            else:
-                # Calculate word overlap
-                overlap = query_words.intersection(content_words.union(topic_words))
-                if overlap:
-                    match_score = len(overlap) / len(query_words)
-            
-            if match_score > 0:
-                memory_copy = memory.copy()
-                memory_copy["match_score"] = match_score
-                results.append(memory_copy)
-        
-        # Sort by match score
-        results.sort(key=lambda x: x.get("match_score", 0), reverse=True)
-        
-        return results[:limit]
-    
+            metadata = memory["metadata"]
+            text = f"{metadata.get('topic', '')} {metadata.get('query', '')} {memory['content']}"
+            overlap = query_words.intersection(keywords(text))
+            if overlap:
+                results.append({**memory, "match_score": len(overlap) / len(query_words)})
+
+        return results
+
     def store_conversation(self, user_query, agent_name, response, metadata=None):
         """
         Convenience method to store conversation

@@ -25,7 +25,7 @@ class ScenarioRunner:
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
     
-    def run_scenario(self, name, query, output_file):
+    def run_scenario(self, name, query, output_file, earlier_queries=()):
         """
         Run a single scenario
         
@@ -33,6 +33,7 @@ class ScenarioRunner:
             name (str): Scenario name
             query (str): User query
             output_file (str): Output file name
+            earlier_queries (iterable): Queries asked first in the same conversation
         """
         print(f"\n{'=' * 80}")
         print(f"RUNNING SCENARIO: {name}")
@@ -45,8 +46,10 @@ class ScenarioRunner:
         # Initialize coordinator
         coordinator = Coordinator(logger=logger)
         
-        # Process query
-        response = coordinator.process_query(query)
+        # Process queries
+        for earlier_query in earlier_queries:
+            coordinator.process_query(earlier_query)
+        coordinator.process_query(query)
         
         print(f"\n{'=' * 80}")
         print(f"SCENARIO '{name}' COMPLETED")
@@ -74,7 +77,8 @@ class ScenarioRunner:
         self.run_scenario(
             name="Memory Test",
             query="What did we discuss about neural networks earlier?",
-            output_file="memory_test.txt"
+            output_file="memory_test.txt",
+            earlier_queries=["What are the main types of neural networks?"]
         )
         
         # Scenario 4: Multi-step Query
